@@ -23,10 +23,11 @@ class MolEncoder(torch.nn.Module):
     ):
         super().__init__()
 
-        # Keep only edges up to `max_hops` covalent bonds. get_mol_edges bakes 1-, 2- and 3-hop
-        # edges into every cached graph with a one-hot hop feature, so the restriction is a mask
-        # on edge_attr rather than a rebuild of the corpus -- and edge_dim stays 3, so weights
-        # remain compatible across settings.
+        # Keep only edges up to `max_hops` covalent bonds. get_mol_edges emits covalent bonds
+        # alone, with edge_attr fixed at [1, 0, 0]; graphs cached before that change also carry
+        # 2- and 3-hop edges under a one-hot hop feature, and the restriction is a mask on
+        # edge_attr rather than a rebuild of the corpus. edge_dim stays 3 either way, so
+        # weights remain compatible across settings.
         #
         # 12 GATv2 layers over 3-hop edges is a NOMINAL receptive field of 36 bonds, far wider
         # than any drug-like molecule, so in principle every atom sees the whole graph and can
@@ -80,8 +81,10 @@ class MolEncoder(torch.nn.Module):
         )
 
         if self.max_hops is not None and self.max_hops < edge_attr.size(1):
-            # edge_attr is a one-hot of hop distance, and get_k_hop_edges never emits the same
-            # atom pair at two hop counts, so a row is exactly one hop class.
+            # Legacy graphs only. get_mol_edges now emits covalent bonds alone with edge_attr
+            # pinned to [1, 0, 0], so this mask does nothing to anything built since; it stays
+            # for .pyg caches written earlier, which still carry 2- and 3-hop rows. In those,
+            # edge_attr is a one-hot of hop distance and a row is exactly one hop class.
             keep = edge_attr[:, : self.max_hops].sum(1) > 0.5
             edge_index, edge_attr = edge_index[:, keep], edge_attr[keep]
 

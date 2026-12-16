@@ -9,7 +9,6 @@ from torch_geometric.data import Batch, Data
 from torch_geometric.nn import knn, radius
 
 from simpatico.utils import graph_utils
-from simpatico.utils.utils import get_k_hop_edges
 
 
 def concatenate_pyg_files(file_list):

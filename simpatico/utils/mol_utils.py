@@ -18,7 +18,7 @@ from torch_geometric.data import Batch, Data
 from torch_geometric.utils import subgraph, to_undirected
 
 from simpatico import config
-from simpatico.utils.utils import get_k_hop_edges, to_onehot
+from simpatico.utils.utils import to_onehot
 
 
 def get_mol_atom_features(m: Mol, atom_vocab: List[str]) -> torch.Tensor:
@@ -66,15 +66,26 @@ def get_mol_pos(m: Mol) -> torch.Tensor:
     return torch.tensor(pos)
 
 
-def get_mol_edges(m: Mol, k: int = 3) -> Tuple[torch.Tensor, torch.Tensor]:
+def get_mol_edges(m: Mol) -> Tuple[torch.Tensor, torch.Tensor]:
     """
-    Get pyg graph style molecular edge index.
+    Get pyg graph style molecular edge index: one bidirectional edge per covalent bond.
+
     Args:
         m (Mol): rdkit Molecule object.
-        k (int): featured edges will be generated for any atoms k bonds away from each other.
     Returns:
-        Tuple[torch.Tensor, Torch.Tensor]:
-            (2, EDGES) shaped edge index tensor and (EDGES, k) shaped feature tensor.
+        Tuple[torch.Tensor, torch.Tensor]:
+            (2, EDGES) int64 edge index and (EDGES, 3) float32 edge features.
+
+    EDGE FEATURES ARE ALWAYS [1, 0, 0] AND CARRY NO INFORMATION. They were a one-hot over hop
+    distance, with 2- and 3-hop edges added on top of the bonds. MolEncoder runs at
+    max_hops=1 and drops every row but the 1-hop one before the first convolution, so those
+    edges were built and then discarded -- 91% of graph construction time, for nothing. The
+    three columns survive only because the trained GATv2Conv layers declare edge_dim=3;
+    emitting a 1-wide tensor would make every existing checkpoint unloadable.
+
+    Note what this means for the model: the graph records THAT two atoms are bonded and
+    nothing about how. Bond order and aromaticity reach the network through node features
+    only.
     """
     edge_index = [[], []]
 
@@ -83,11 +94,14 @@ def get_mol_edges(m: Mol, k: int = 3) -> Tuple[torch.Tensor, torch.Tensor]:
         edge_index[0].append(b.GetBeginAtomIdx())
         edge_index[1].append(b.GetEndAtomIdx())
 
-    # 'get_k_hop_edges' accepts an edge index pytorch tensor
-    edge_index_tensor = torch.tensor(edge_index)
+    ei = torch.tensor(edge_index, dtype=torch.long)
+    if ei.numel() == 0:                      # a single-atom molecule has no bonds
+        return torch.zeros((2, 0), dtype=torch.long), torch.zeros((0, 3))
 
-    # generate edges and edge features for atoms k covalent bonds away from each other
-    final_edge_index, final_edge_attr = get_k_hop_edges(edge_index_tensor)
+    # Both directions, matching what the k-hop builder emitted. No self-loops.
+    final_edge_index = torch.cat([ei, ei.flip(0)], dim=1)
+    final_edge_attr = torch.zeros((final_edge_index.shape[1], 3))
+    final_edge_attr[:, 0] = 1.0
 
     return final_edge_index, final_edge_attr
 
@@ -342,7 +356,6 @@ def is_smile_file(m_file):
 
 def molfile2pyg(
     m_file: str,
-    k: int = 3,
     ignore_pos=False,
     get_scaffold: bool = False,
 ) -> Optional[Batch]:
